@@ -1,34 +1,121 @@
-# Virtual Environment
-venv/
+# ==========================================
+# ENVIRONMENT VARIABLES AND SECRETS
+# ==========================================
 
-# Environment Variables
 .env
+.env.*
+!.env.example
+!.env.template
 
-# Python
+.streamlit/secrets.toml
+
+# ==========================================
+# PYTHON
+# ==========================================
+
 __pycache__/
 *.py[cod]
 *.pyo
 *.pyd
+*.so
 
-# VS Code
-.vscode/
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
 
-# macOS
-.DS_Store
+# ==========================================
+# VIRTUAL ENVIRONMENTS
+# ==========================================
 
-# Streamlit
-.streamlit/
+venv/
+.venv/
+env/
+ENV/
+test_env/
 
-# Logs
-*.log
+# ==========================================
+# DATABASES AND LOCAL DATA
+# ==========================================
 
-# ChromaDB Cache
+*.db
+*.sqlite
+*.sqlite3
+
+*.db-shm
+*.db-wal
+*.sqlite-shm
+*.sqlite-wal
+
+# ==========================================
+# VECTOR DATABASE
+# ==========================================
+
 chroma_db/
 
-# Resume Uploads
-uploads/
+# ==========================================
+# USER UPLOADS AND PRIVATE DOCUMENTS
+# ==========================================
 
-# SQLite Database
-*.db
+uploads/
+data/private/
+user_data/
+
+# ==========================================
+# LOGS AND CACHES
+# ==========================================
+
+*.log
+logs/
+.cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.coverage
+.coverage.*
+
+# ==========================================
+# TEST ARTIFACTS
+# ==========================================
+
+htmlcov/
+test-results/
+
+# ==========================================
+# FRONTEND / NODE.JS
+# ==========================================
+
+node_modules/
+.next/
+out/
+.turbo/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# ==========================================
+# DEVELOPMENT TOOLS
+# ==========================================
+
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ==========================================
+# OPERATING SYSTEM
+# ==========================================
+
+.DS_Store
+Thumbs.db
+
+# ==========================================
+# TEMPORARY PROJECT FILES
+# ==========================================
+
 scratch/
-test_env/
+*.tmp
+*.bak
+*.zip
