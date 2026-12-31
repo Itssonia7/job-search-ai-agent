@@ -4,22 +4,32 @@ import glob
 from src.jobs import search_jobs
 from src.ui import display_job_card
 from src.rag import initialize_rag, process_uploaded_resume
-from src.database import get_all_applications, update_application_status, delete_application
+from src.database import (
+    delete_application,
+    get_all_applications,
+    initialize_database,
+    update_application_status,
+)
 from src.ai import analyze_resume_general
 from src.company import get_company_facts_from_jobs, generate_company_insights
 from src.export import generate_pdf_report
 
-# Initialize RAG vector store on startup
-try:
-    initialize_rag()
-except Exception as e:
-    pass
-
 st.set_page_config(
     page_title="Careerly AI / Job Search AI Agent",
     page_icon="💼",
-    layout="wide"
+    layout="wide",
 )
+
+# Initialize persistent storage explicitly after Streamlit page configuration.
+if not initialize_database():
+    st.error("Careerly AI could not initialize its local database. Check the application logs.")
+    st.stop()
+
+# Initialize the RAG vector store after Streamlit has been configured.
+try:
+    initialize_rag()
+except Exception as exc:
+    st.warning(f"The career knowledge base could not be initialized: {exc}")
 
 # Premium warm earth-toned CSS injection
 st.markdown("""
