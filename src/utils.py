@@ -5,39 +5,80 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 
-def format_salary(job: dict[str, Any]) -> str:
-    """Convert salary to Indian LPA format or format it by currency/period."""
-    min_salary = job.get("job_min_salary")
-    max_salary = job.get("job_max_salary")
-    currency = job.get("job_salary_currency") or "INR"
-    period = job.get("job_salary_period") or "YEAR"
+def _parse_salary_amount(value: Any) -> Decimal | None:
+    """Return a finite Decimal salary value, preserving valid zero values."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        amount = Decimal(str(value).replace(",", "").strip())
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    return amount if amount.is_finite() else None
 
+
+def _format_salary_value(value: Decimal) -> str:
+    """Format a salary amount without unnecessary decimal places."""
+    return f"{value:,.0f}"
+
+
+def format_salary(job: dict[str, Any]) -> str:
+    """Format a disclosed salary without guessing missing currency or period.
+
+    INR is converted to LPA only when the API explicitly identifies both INR
+    and YEAR. Missing currency is never silently treated as INR.
+    """
+    min_salary = _parse_salary_amount(job.get("job_min_salary"))
+    max_salary = _parse_salary_amount(job.get("job_max_salary"))
     if min_salary is None and max_salary is None:
         return "Salary Not Disclosed"
 
+    raw_currency = job.get("job_salary_currency")
+    currency_code = str(raw_currency).strip().upper() if raw_currency else ""
+    raw_period = job.get("job_salary_period")
+    period_code = str(raw_period).strip().upper() if raw_period else ""
+
     symbols = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£"}
-    sym = symbols.get(str(currency).upper(), currency)
-    currency_code = str(currency).upper()
-    period_code = str(period).upper()
+    symbol = symbols.get(currency_code)
 
+    # Do not infer an INR annual salary from location or absent API metadata.
     if currency_code == "INR" and period_code == "YEAR":
-        if min_salary is not None and max_salary is not None:
-            return f"₹ {min_salary / 100000:.1f} - {max_salary / 100000:.1f} LPA"
-        value = min_salary if min_salary is not None else max_salary
-        return f"₹ {value / 100000:.1f} LPA"
+        values = [value for value in (min_salary, max_salary) if value is not None]
+        formatted = [f"{value / Decimal(100000):.1f}" for value in values]
+        if len(formatted) == 2:
+            return f"₹ {formatted[0]} - {formatted[1]} LPA"
+        return f"₹ {formatted[0]} LPA"
 
-    period_str = f"/{str(period).lower()}" if period else ""
-    if min_salary is not None and max_salary is not None:
-        if currency_code == "INR":
-            return f"₹ {min_salary:,.0f} - ₹ {max_salary:,.0f}{period_str}"
-        return f"{sym}{min_salary:,.0f} - {sym}{max_salary:,.0f}{period_str}"
-    value = min_salary if min_salary is not None else max_salary
-    if currency_code == "INR":
-        return f"₹ {value:,.0f}{period_str}"
-    return f"{sym}{value:,.0f}{period_str}"
+    values = [value for value in (min_salary, max_salary) if value is not None]
+    formatted_values: list[str] = []
+    for value in values:
+        amount_text = _format_salary_value(value)
+        if symbol:
+            formatted_values.append(f"{symbol} {amount_text}" if currency_code == "INR" else f"{symbol}{amount_text}")
+        elif currency_code:
+            formatted_values.append(f"{currency_code} {amount_text}")
+        else:
+            formatted_values.append(amount_text)
+
+    salary_text = " - ".join(formatted_values)
+    if period_code:
+        salary_text += f"/{period_code.lower()}"
+
+    missing_details: list[str] = []
+    if not currency_code:
+        missing_details.append("currency")
+    if not period_code:
+        missing_details.append("period")
+    if missing_details:
+        if len(missing_details) == 2:
+            salary_text += " (currency and period not specified)"
+        else:
+            salary_text += f" ({missing_details[0]} not specified)"
+
+    return salary_text
 
 
 TECHNICAL_SKILLS = [
@@ -135,7 +176,6 @@ def extract_gemini_score(analysis_text: str | None) -> float | None:
         section_end = section_start + next_heading.start() if next_heading else len(normalized)
         score_section = normalized[section_start:section_end]
     else:
-        # Also accept a concise, explicitly labelled score-only response.
         score_section = normalized
 
     patterns = (

@@ -1,153 +1,339 @@
+"""PDF export helpers for job reports and tailored resumes."""
+
+from __future__ import annotations
+
+import logging
+import os
+import unicodedata
+from pathlib import Path
+from typing import Any, Iterable
+
 from fpdf import FPDF
-import streamlit as st
+
+logger = logging.getLogger(__name__)
+
+_UNICODE_FONT_FAMILY = "CareerlyUnicode"
+
+_REGULAR_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/Library/Fonts/Arial.ttf",
+    "C:/Windows/Fonts/arial.ttf",
+    "C:/Windows/Fonts/calibri.ttf",
+)
+_BOLD_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/Library/Fonts/Arial Bold.ttf",
+    "C:/Windows/Fonts/arialbd.ttf",
+    "C:/Windows/Fonts/calibrib.ttf",
+)
+
+
+def _first_existing_file(candidates: Iterable[str]) -> str | None:
+    for candidate in candidates:
+        if candidate and Path(candidate).expanduser().is_file():
+            return str(Path(candidate).expanduser())
+    return None
+
+
+def _find_unicode_font_pair() -> tuple[str, str] | None:
+    """Find regular and bold TTF/OTF fonts without shipping font binaries."""
+    configured_regular = os.getenv("CAREERLY_PDF_FONT_REGULAR")
+    configured_bold = os.getenv("CAREERLY_PDF_FONT_BOLD")
+    regular = _first_existing_file([configured_regular, *_REGULAR_FONT_CANDIDATES])
+    if not regular:
+        return None
+    bold = _first_existing_file([configured_bold, *_BOLD_FONT_CANDIDATES]) or regular
+    return regular, bold
+
+
+def _font_supports_text(font_path: str, text: str) -> bool:
+    """Check that a Unicode font contains every character in the document."""
+    try:
+        from fontTools.ttLib import TTFont
+
+        font = TTFont(font_path, lazy=True)
+        try:
+            cmap = font.getBestCmap() or {}
+            required = {
+                ord(character)
+                for character in text
+                if character not in "\r\n\t" and ord(character) >= 32
+            }
+            return required.issubset(cmap.keys())
+        finally:
+            font.close()
+    except Exception:
+        logger.debug("Could not inspect PDF font glyph coverage: %s", font_path, exc_info=True)
+        return False
+
+
+def _ascii_fallback(text: Any) -> str:
+    """Convert text to safe ASCII when no suitable Unicode font is available."""
+    value = str(text if text is not None else "")
+    replacements = {
+        "₹": "INR ", "€": "EUR ", "£": "GBP ", "¥": "JPY ",
+        "—": "-", "–": "-", "−": "-", "‑": "-", "•": "-", "·": "-",
+        "…": "...", "“": '"', "”": '"', "‘": "'", "’": "'",
+        "→": "->", "←": "<-", "≤": "<=", "≥": ">=", "≠": "!=",
+        "×": "x", "©": "(c)", "®": "(R)", "™": "(TM)", "\u00a0": " ",
+    }
+    for source, replacement in replacements.items():
+        value = value.replace(source, replacement)
+    normalized = unicodedata.normalize("NFKD", value)
+    without_marks = "".join(
+        character for character in normalized if not unicodedata.combining(character)
+    )
+    return without_marks.encode("ascii", errors="ignore").decode("ascii")
+
+
+def _configure_pdf_font(pdf: FPDF, all_text: str) -> tuple[str, bool]:
+    """Configure a Unicode font when it covers all content; otherwise use Helvetica."""
+    font_pair = _find_unicode_font_pair()
+    if font_pair:
+        regular_font, bold_font = font_pair
+        if _font_supports_text(regular_font, all_text) and _font_supports_text(bold_font, all_text):
+            pdf.add_font(_UNICODE_FONT_FAMILY, style="", fname=regular_font)
+            pdf.add_font(_UNICODE_FONT_FAMILY, style="B", fname=bold_font)
+            return _UNICODE_FONT_FAMILY, True
+    return "helvetica", False
+
+
+def _show_export_error(message: str) -> None:
+    logger.error(message)
+    try:
+        import streamlit as st
+        st.error(message)
+    except ImportError:
+        logger.error("Streamlit is unavailable; PDF error was logged only.")
+
+
+def _display_text(value: Any, unicode_enabled: bool) -> str:
+    return str(value if value is not None else "") if unicode_enabled else _ascii_fallback(value)
+
 
 class JobReportPDF(FPDF):
-    def header(self):
-        # Arial bold 15
-        self.set_font("helvetica", "B", 15)
-        # Title
+    """PDF layout for job search results and tracked applications."""
+
+    def header(self) -> None:
+        family = getattr(self, "careerly_font_family", "helvetica")
+        self.set_text_color(0, 0, 0)
+        self.set_draw_color(0, 0, 0)
+        self.set_font(family, "B", 15)
         self.cell(0, 10, "Job Search & Application Report", new_x="LMARGIN", new_y="NEXT", align="C")
-        # Subtitle
-        self.set_font("helvetica", "I", 10)
-        self.cell(0, 8, "Generated by Job Search AI Agent", new_x="LMARGIN", new_y="NEXT", align="C")
-        # Line break
+        self.set_font(family, size=10)
+        self.cell(0, 8, "Generated by Careerly AI", new_x="LMARGIN", new_y="NEXT", align="C")
         self.ln(5)
-        # Draw header line
-        self.line(10, 30, 200, 30)
+        header_line_y = self.y
+        self.line(self.l_margin, header_line_y, self.w - self.r_margin, header_line_y)
+        self.ln(5)
+        self.set_text_color(0, 0, 0)
 
-    def footer(self):
-        # Position at 1.5 cm from bottom
+    def footer(self) -> None:
+        family = getattr(self, "careerly_font_family", "helvetica")
         self.set_y(-15)
-        # Arial italic 8
-        self.set_font("helvetica", "I", 8)
-        # Page number
+        self.set_text_color(0, 0, 0)
+        self.set_font(family, size=8)
         self.cell(0, 10, f"Page {self.page_no()}", align="C")
-
-def generate_pdf_report(jobs):
-    """
-    Generates a clean PDF document containing a list of job search results or tracked applications.
-    Returns the raw PDF bytes.
-    """
-    try:
-        pdf = JobReportPDF()
-        pdf.set_auto_page_break(auto=True, margin=15)
-        pdf.add_page()
-        pdf.set_font("helvetica", "", 10)
-
-        if not jobs:
-            pdf.cell(0, 10, "No jobs to report.", new_x="LMARGIN", new_y="NEXT")
-            # output() in fpdf2 returns bytearray
-            return bytes(pdf.output())
-
-        for idx, job in enumerate(jobs):
-            title = job.get("job_title", "N/A")
-            company = job.get("employer_name", "N/A")
-            location = job.get("job_city") or job.get("job_state") or "N/A"
-
-            from src.utils import format_salary
-            salary = format_salary(job)
-
-            emp_type = job.get("job_employment_type", "N/A")
-            # Handle list if employment types is a list
-            if isinstance(emp_type, list):
-                emp_type = ", ".join(emp_type)
-
-            apply_link = job.get("job_apply_link") or "N/A"
-            status = job.get("status") # If from application tracker
-
-            # Job Header
-            pdf.set_font("helvetica", "B", 12)
-            pdf.cell(0, 8, f"{idx+1}. {title} @ {company}", new_x="LMARGIN", new_y="NEXT")
-
-            # Job Details
-            pdf.set_font("helvetica", "", 10)
-            details_str = f"Location: {location} | Employment Type: {emp_type} | Salary: {salary}"
-            if status:
-                details_str += f" | Tracker Status: {status}"
-            pdf.cell(0, 6, details_str, new_x="LMARGIN", new_y="NEXT")
-
-            # Apply Link
-            if apply_link and apply_link != "N/A":
-                pdf.write(6, "Apply Link: ")
-                pdf.set_text_color(0, 0, 255)
-                pdf.set_font("helvetica", "U", 10)
-                pdf.write(6, apply_link, apply_link)
-                pdf.set_text_color(0, 0, 0)
-                pdf.set_font("helvetica", "", 10)
-                pdf.ln(8)
-            else:
-                pdf.ln(4)
-
-            # Divider line
-            curr_y = pdf.get_y()
-            pdf.line(10, curr_y, 200, curr_y)
-            pdf.ln(5)
-
-        return bytes(pdf.output())
-    except Exception as e:
-        st.error(f"⚠️ PDF Generation Failed: {e}")
-        return None
+        self.set_text_color(0, 0, 0)
 
 
 class ResumePDF(FPDF):
-    def header(self):
-        pass
+    """PDF layout for Markdown-derived resumes."""
 
-    def footer(self):
+    def header(self) -> None:
+        return
+
+    def footer(self) -> None:
+        family = getattr(self, "careerly_font_family", "helvetica")
         self.set_y(-15)
-        self.set_font("helvetica", "I", 8)
+        self.set_text_color(0, 0, 0)
+        self.set_font(family, size=8)
         self.cell(0, 10, f"Page {self.page_no()}", align="C")
+        self.set_text_color(0, 0, 0)
 
 
-def generate_resume_pdf(markdown_content):
-    """
-    Generates a clean PDF document from a markdown resume.
-    Returns the raw PDF bytes.
+def _prepare_pdf(pdf_class: type[FPDF], all_text: str) -> tuple[FPDF, str, bool]:
+    pdf = pdf_class()
+    pdf.set_margins(12, 15, 12)
+    pdf.set_auto_page_break(auto=True, margin=17)
+    family, unicode_enabled = _configure_pdf_font(pdf, all_text)
+    pdf.careerly_font_family = family
+    pdf.careerly_unicode_enabled = unicode_enabled
+    return pdf, family, unicode_enabled
+
+
+def _as_display_value(value: Any, default: str = "N/A") -> str:
+    if value is None or value == "":
+        return default
+    if isinstance(value, (list, tuple, set)):
+        return ", ".join(str(item) for item in value)
+    return str(value)
+
+
+def generate_pdf_report(jobs: list[dict[str, Any]] | None) -> bytes | None:
+    """Generate a PDF containing job listings or tracked applications.
+
+    Each job row is rendered as an unbreakable block when it fits on one page.
+    This keeps its title, details, and application URL together.
     """
     try:
-        pdf = ResumePDF()
-        pdf.set_auto_page_break(auto=True, margin=15)
-        pdf.add_page()
-        pdf.set_font("helvetica", "", 10)
+        from src.utils import format_salary
 
-        lines = markdown_content.split("\n")
-        for line in lines:
-            line = line.strip()
-            if not line:
+        job_rows: list[dict[str, str]] = []
+        all_text_parts = ["Job Search & Application Report", "Generated by Careerly AI", "No jobs to report."]
+
+        for job in jobs or []:
+            title = _as_display_value(job.get("job_title"), "N/A")
+            company = _as_display_value(job.get("employer_name"), "N/A")
+            location = _as_display_value(job.get("job_city") or job.get("job_state"), "N/A")
+            salary = format_salary(job)
+            employment = _as_display_value(job.get("job_employment_type"), "N/A")
+            apply_link = _as_display_value(job.get("job_apply_link"), "N/A")
+            status = _as_display_value(job.get("status"), "")
+
+            details = f"Location: {location} | Employment Type: {employment} | Salary: {salary}"
+            if status:
+                details += f" | Tracker Status: {status}"
+
+            job_rows.append({"title": title, "company": company, "details": details, "apply_link": apply_link})
+            all_text_parts.extend([title, company, details, apply_link])
+
+        all_text = "\n".join(all_text_parts)
+        pdf, family, unicode_enabled = _prepare_pdf(JobReportPDF, all_text)
+        pdf.add_page()
+
+        if not job_rows:
+            pdf.set_font(family, size=10)
+            pdf.multi_cell(0, 6, _display_text("No jobs to report.", unicode_enabled), new_x="LMARGIN", new_y="NEXT")
+            return bytes(pdf.output())
+
+        for index, row in enumerate(job_rows, start=1):
+            title = _display_text(row["title"], unicode_enabled)
+            company = _display_text(row["company"], unicode_enabled)
+            details = _display_text(row["details"], unicode_enabled)
+            apply_link = row["apply_link"]
+            display_link = _display_text(apply_link, unicode_enabled)
+
+            # FPDF2 rolls the block back and re-renders it on the next page if
+            # any part would trigger an automatic page break.
+            with pdf.unbreakable() as row_pdf:
+                row_pdf.set_text_color(0, 0, 0)
+                row_pdf.set_font(family, "B", 12)
+                row_pdf.multi_cell(0, 7, f"{index}. {title} @ {company}", new_x="LMARGIN", new_y="NEXT")
+
+                row_pdf.set_font(family, size=9)
+                row_pdf.multi_cell(0, 6, details, new_x="LMARGIN", new_y="NEXT")
+
+                if apply_link and apply_link != "N/A":
+                    row_pdf.set_text_color(0, 0, 180)
+                    row_pdf.set_font(family, size=8)
+                    row_pdf.multi_cell(
+                        0,
+                        5,
+                        f"Apply link: {display_link}",
+                        link=apply_link,
+                        new_x="LMARGIN",
+                        new_y="NEXT",
+                    )
+                    row_pdf.set_text_color(0, 0, 0)
+                    row_pdf.ln(2)
+                else:
+                    row_pdf.ln(2)
+
+                row_pdf.ln(2)
+
+            # Draw the divider after the unbreakable block. Accessing get_y()
+            # from FPDF's recorder inside unbreakable() is intentionally blocked.
+            pdf.set_text_color(0, 0, 0)
+            pdf.set_draw_color(0, 0, 0)
+            divider_y = pdf.get_y()
+            pdf.line(pdf.l_margin, divider_y, pdf.w - pdf.r_margin, divider_y)
+            pdf.ln(4)
+
+        return bytes(pdf.output())
+    except Exception as exc:
+        logger.exception("Job report PDF generation failed.")
+        _show_export_error(f"⚠️ PDF Generation Failed: {exc}")
+        return None
+
+
+def _clean_markdown_line(line: str) -> tuple[str, str]:
+    """Convert a small supported Markdown subset into PDF text and a line type."""
+    value = line.strip()
+    if not value:
+        return "", "blank"
+    if value.startswith("### "):
+        return value[4:].strip(), "h3"
+    if value.startswith("## "):
+        return value[3:].strip(), "h2"
+    if value.startswith("# "):
+        return value[2:].strip(), "h1"
+    if value.startswith(("- ", "* ", "• ")):
+        return value[2:].strip(), "bullet"
+    if value.startswith("> "):
+        return value[2:].strip(), "quote"
+    return value, "body"
+
+
+def _remove_inline_markdown(text: str) -> str:
+    return text.replace("**", "").replace("__", "").replace("`", "")
+
+
+def generate_resume_pdf(markdown_content: str) -> bytes | None:
+    """Generate a PDF from resume Markdown and return the PDF bytes."""
+    try:
+        if not isinstance(markdown_content, str):
+            raise TypeError("Resume content must be a string.")
+
+        parsed_lines = [_clean_markdown_line(line) for line in markdown_content.splitlines()]
+        all_text = "\n".join(text for text, _ in parsed_lines)
+        pdf, family, unicode_enabled = _prepare_pdf(ResumePDF, all_text)
+        pdf.add_page()
+
+        for raw_text, line_type in parsed_lines:
+            if line_type == "blank":
                 pdf.ln(2)
                 continue
 
-            if line.startswith("# "):
-                text = line[2:].strip()
-                pdf.ln(4)
-                pdf.set_font("helvetica", "B", 16)
-                pdf.cell(0, 8, text, new_x="LMARGIN", new_y="NEXT")
-                pdf.ln(2)
-            elif line.startswith("## "):
-                text = line[3:].strip()
+            text = _display_text(_remove_inline_markdown(raw_text), unicode_enabled)
+            if line_type == "h1":
                 pdf.ln(3)
-                pdf.set_font("helvetica", "B", 12)
-                pdf.cell(0, 6, text, new_x="LMARGIN", new_y="NEXT")
-                curr_y = pdf.get_y()
-                pdf.line(10, curr_y, 200, curr_y)
+                pdf.set_font(family, "B", 16)
+                pdf.multi_cell(0, 9, text, new_x="LMARGIN", new_y="NEXT")
+                pdf.ln(1)
+            elif line_type == "h2":
                 pdf.ln(2)
-            elif line.startswith("### "):
-                text = line[4:].strip()
+                pdf.set_font(family, "B", 12)
+                pdf.multi_cell(0, 7, text, new_x="LMARGIN", new_y="NEXT")
+                pdf.set_draw_color(0, 0, 0)
+                pdf.line(pdf.l_margin, pdf.get_y(), pdf.w - pdf.r_margin, pdf.get_y())
                 pdf.ln(2)
-                pdf.set_font("helvetica", "B", 10)
-                pdf.cell(0, 5, text, new_x="LMARGIN", new_y="NEXT")
-            elif line.startswith("- ") or line.startswith("* "):
-                text = line[2:].strip()
-                pdf.set_font("helvetica", "", 10)
-                # Draw bullet point
-                pdf.cell(5, 5, "-", align="L")
-                pdf.multi_cell(0, 5, text.replace("**", ""), new_x="LMARGIN", new_y="NEXT")
+            elif line_type == "h3":
+                pdf.ln(1)
+                pdf.set_font(family, "B", 10)
+                pdf.multi_cell(0, 6, text, new_x="LMARGIN", new_y="NEXT")
+            elif line_type == "bullet":
+                pdf.set_font(family, size=10)
+                pdf.multi_cell(0, 5, f"- {text}", new_x="LMARGIN", new_y="NEXT")
+            elif line_type == "quote":
+                pdf.set_font(family, size=9)
+                pdf.set_text_color(90, 90, 90)
+                pdf.multi_cell(0, 5, text, new_x="LMARGIN", new_y="NEXT")
+                pdf.set_text_color(0, 0, 0)
             else:
-                clean_text = line.replace("**", "")
-                pdf.set_font("helvetica", "", 10)
-                pdf.multi_cell(0, 5, clean_text, new_x="LMARGIN", new_y="NEXT")
+                pdf.set_font(family, size=10)
+                pdf.multi_cell(0, 5, text, new_x="LMARGIN", new_y="NEXT")
 
         return bytes(pdf.output())
-    except Exception as e:
-        st.error(f"⚠️ Resume PDF Generation Failed: {e}")
+    except Exception as exc:
+        logger.exception("Resume PDF generation failed.")
+        _show_export_error(f"⚠️ Resume PDF Generation Failed: {exc}")
         return None
