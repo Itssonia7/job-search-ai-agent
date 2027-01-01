@@ -1,7 +1,7 @@
 import streamlit as st
 import os
 import glob
-from src.jobs import search_jobs
+from src.jobs import COUNTRY_OPTIONS, filter_jobs_by_experience_level, search_jobs_result
 from src.ui import display_job_card
 from src.rag import initialize_rag, process_uploaded_resume
 from src.database import (
@@ -574,11 +574,19 @@ elif st.session_state.current_page == "Jobs":
     st.markdown("<h2>Explore Opportunities</h2>", unsafe_allow_html=True)
     st.write("Browse active listings and find your next role using filters and sorting.")
 
-    col1, col2 = st.columns(2)
+    col1, col2, col3 = st.columns([2, 2, 1.35])
     with col1:
         job_title = st.text_input("🔍 Job Title / Keyword", placeholder="e.g. Python Developer", key="search_title")
     with col2:
         location = st.text_input("📍 Location", placeholder="e.g. Sangli, Remote", key="search_loc")
+    with col3:
+        country_name = st.selectbox(
+            "🌍 Country",
+            list(COUNTRY_OPTIONS.keys()),
+            index=list(COUNTRY_OPTIONS).index("India"),
+            key="search_country",
+        )
+    country_code, language_code = COUNTRY_OPTIONS[country_name]
 
     # Filters expander
     with st.expander("⚙️ Advanced Dashboard Filters", expanded=True):
@@ -595,6 +603,7 @@ elif st.session_state.current_page == "Jobs":
                 ["All", "Entry Level (< 2 yrs)", "Mid Level (2-5 yrs)", "Senior Level (> 5 yrs)"],
                 key="filter_experience"
             )
+
         with col_f3:
             remote_filter = st.selectbox(
                 "🌐 Work Mode",
@@ -620,6 +629,19 @@ elif st.session_state.current_page == "Jobs":
                 key="filter_notice_period"
             )
 
+    experience_evidence_mode = "Evidence-supported only"
+    if experience_filter != "All":
+        experience_evidence_mode = st.selectbox(
+            "Experience evidence",
+            ["Evidence-supported only", "Include unverified listings"],
+            key="filter_experience_evidence",
+            help=(
+                "Unverified listings do not state enough experience information to "
+                "confirm the selected level. Listings with evidence for another level "
+                "remain excluded."
+            ),
+        )
+
     st.write("")
 
     if st.button(" Search Jobs", use_container_width=True, type="primary"):
@@ -632,17 +654,41 @@ elif st.session_state.current_page == "Jobs":
             else:
                 query += " jobs"
 
-            with st.spinner("Searching active jobs..."):
-                try:
-                    st.session_state.jobs = search_jobs(query)
-                except Exception as e:
-                    st.error(f"Search API encountered a problem: {e}")
-                    st.info("Falling back to local mock job database.")
-                    st.session_state.jobs = []
+            with st.spinner(f"Searching live job listings in {country_name}..."):
+                result = search_jobs_result(
+                    query,
+                    country=country_code,
+                    language=language_code,
+                )
+                st.session_state.jobs = result.jobs
+                st.session_state.job_search_status = result.status
+                st.session_state.job_search_error = result.error_message
+                st.session_state.job_search_country = country_name
 
-    # Apply Filters Locally
+    # Keep provider state visible after Streamlit reruns.
+    search_status = st.session_state.get("job_search_status", "idle")
+    search_error = st.session_state.get("job_search_error")
+    if search_status == "not_configured":
+        st.error(search_error or "RapidAPI is not configured.")
+    elif search_status == "error":
+        st.error(search_error or "Live job search failed. Please try again.")
+    elif search_status == "empty":
+        st.info("No matching live job listings were found. Try a different keyword or location.")
+
+    # Apply experience filtering first so unknown listings can be labelled.
+    include_unverified_experience = (
+        experience_evidence_mode == "Include unverified listings"
+    )
+    experience_filtered_jobs, unverified_experience_jobs = filter_jobs_by_experience_level(
+        st.session_state.jobs,
+        experience_filter,
+        include_unverified=include_unverified_experience,
+    )
+    unverified_experience_ids = {id(job) for job in unverified_experience_jobs}
+
+    # Apply the remaining dashboard filters locally.
     filtered = []
-    for job in st.session_state.jobs:
+    for job in experience_filtered_jobs:
         # Employment Type filter
         if employment_filter != "All":
             types = job.get("job_employment_types") or []
@@ -666,17 +712,6 @@ elif st.session_state.current_page == "Jobs":
             continue
         elif remote_filter == "On-site / Hybrid" and is_wfh:
             continue
-
-        # Experience filter
-        req_exp_months = job.get("job_required_experience_in_months")
-        if req_exp_months is not None:
-            exp_years = req_exp_months / 12.0
-            if experience_filter == "Entry Level (< 2 yrs)" and exp_years >= 2:
-                continue
-            elif experience_filter == "Mid Level (2-5 yrs)" and (exp_years < 2 or exp_years > 5):
-                continue
-            elif experience_filter == "Senior Level (> 5 yrs)" and exp_years <= 5:
-                continue
 
         # Salary filter
         max_sal = job.get("job_max_salary") or job.get("job_min_salary") or 0
@@ -720,11 +755,26 @@ elif st.session_state.current_page == "Jobs":
                     use_container_width=True
                 )
 
+        unverified_count = sum(id(job) in unverified_experience_ids for job in filtered)
+        if unverified_count:
+            st.info(
+                f"{unverified_count} listing(s) have no stated experience requirement. "
+                "They are labelled below as Experience Not Verified. Review each description before applying. "
+                "The PDF export does not include these on-screen labels."
+            )
+
         for job in filtered:
+            if id(job) in unverified_experience_ids:
+                st.caption(
+                    "⚠️ Experience Not Verified — the listing does not provide enough "
+                    "information to confirm this selected experience level."
+                )
             display_job_card(job)
 
     elif st.session_state.jobs:
-        st.warning("⚠️ No job listings matched your filters. Adjust them and try again.")
+        st.warning("⚠️ No live job listings matched your filters. Adjust them and try again.")
+    elif st.session_state.get("job_search_status") in {"empty", "error", "not_configured"}:
+        pass  # A specific live-search status message is displayed above.
     else:
         st.info("💡 Fill in the search inputs and click 'Search Jobs' to get started!")
 
