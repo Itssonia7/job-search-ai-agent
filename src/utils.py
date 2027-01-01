@@ -1,48 +1,44 @@
+"""Shared formatting, matching, and career utility functions."""
+
+from __future__ import annotations
+
+import math
 import re
 from collections import Counter
-import math
+from typing import Any
 
-def format_salary(job):
-    """
-    Convert salary to Indian LPA format or format appropriately based on currency and period.
-    """
+
+def format_salary(job: dict[str, Any]) -> str:
+    """Convert salary to Indian LPA format or format it by currency/period."""
     min_salary = job.get("job_min_salary")
     max_salary = job.get("job_max_salary")
     currency = job.get("job_salary_currency") or "INR"
     period = job.get("job_salary_period") or "YEAR"
 
-    if not min_salary and not max_salary:
+    if min_salary is None and max_salary is None:
         return "Salary Not Disclosed"
 
-    symbols = {
-        "INR": "₹",
-        "USD": "$",
-        "EUR": "€",
-        "GBP": "£"
-    }
-    sym = symbols.get(currency.upper(), currency)
+    symbols = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£"}
+    sym = symbols.get(str(currency).upper(), currency)
+    currency_code = str(currency).upper()
+    period_code = str(period).upper()
 
-    if currency.upper() == "INR":
-        if period.upper() == "YEAR":
-            if min_salary and max_salary:
-                return f"₹ {min_salary/100000:.1f} - {max_salary/100000:.1f} LPA"
-            if min_salary:
-                return f"₹ {min_salary/100000:.1f} LPA"
-            return f"₹ {max_salary/100000:.1f} LPA"
-        else:
-            period_str = f"/{period.lower()}" if period else ""
-            if min_salary and max_salary:
-                return f"₹ {min_salary:,.0f} - ₹ {max_salary:,.0f}{period_str}"
-            if min_salary:
-                return f"₹ {min_salary:,.0f}{period_str}"
-            return f"₹ {max_salary:,.0f}{period_str}"
-    else:
-        period_str = f"/{period.lower()}" if period else ""
-        if min_salary and max_salary:
-            return f"{sym}{min_salary:,.0f} - {sym}{max_salary:,.0f}{period_str}"
-        if min_salary:
-            return f"{sym}{min_salary:,.0f}{period_str}"
-        return f"{sym}{max_salary:,.0f}{period_str}"
+    if currency_code == "INR" and period_code == "YEAR":
+        if min_salary is not None and max_salary is not None:
+            return f"₹ {min_salary / 100000:.1f} - {max_salary / 100000:.1f} LPA"
+        value = min_salary if min_salary is not None else max_salary
+        return f"₹ {value / 100000:.1f} LPA"
+
+    period_str = f"/{str(period).lower()}" if period else ""
+    if min_salary is not None and max_salary is not None:
+        if currency_code == "INR":
+            return f"₹ {min_salary:,.0f} - ₹ {max_salary:,.0f}{period_str}"
+        return f"{sym}{min_salary:,.0f} - {sym}{max_salary:,.0f}{period_str}"
+    value = min_salary if min_salary is not None else max_salary
+    if currency_code == "INR":
+        return f"₹ {value:,.0f}{period_str}"
+    return f"{sym}{value:,.0f}{period_str}"
+
 
 TECHNICAL_SKILLS = [
     "python", "java", "javascript", "typescript", "c++", "c#", "ruby", "golang", "go", "rust", "php", "swift", "kotlin", "scala", "r", "sql", "html", "css", "bash", "shell",
@@ -53,11 +49,14 @@ TECHNICAL_SKILLS = [
     "agile", "scrum", "kanban", "rest api", "rest", "graphql", "microservices", "system design", "data structures", "algorithms", "oop", "testing", "security", "linux", "unix"
 ]
 
-def extract_skills(text):
+
+def extract_skills(text: str | None) -> set[str]:
+    """Find known technical skills using case-insensitive word boundaries."""
     if not text:
         return set()
+
     text_lower = text.lower()
-    found = set()
+    found: set[str] = set()
     for skill in TECHNICAL_SKILLS:
         pattern = r"\b" + re.escape(skill) + r"\b"
         if skill.endswith("++") or skill.endswith(".js") or skill.endswith("#"):
@@ -66,65 +65,160 @@ def extract_skills(text):
             found.add(skill)
     return found
 
-def calculate_cosine_similarity(text1, text2):
+
+def calculate_cosine_similarity(text1: str | None, text2: str | None) -> float:
+    """Calculate cosine similarity between token-frequency vectors."""
     if not text1 or not text2:
         return 0.0
-    words1 = re.findall(r'\w+', text1.lower())
-    words2 = re.findall(r'\w+', text2.lower())
+
+    words1 = re.findall(r"\w+", text1.lower())
+    words2 = re.findall(r"\w+", text2.lower())
     if not words1 or not words2:
         return 0.0
+
     tf1 = Counter(words1)
     tf2 = Counter(words2)
-    all_words = set(tf1.keys()).union(set(tf2.keys()))
+    all_words = set(tf1) | set(tf2)
     dot_product = sum(tf1[word] * tf2[word] for word in all_words)
-    magnitude1 = math.sqrt(sum(tf1[word] ** 2 for word in tf1))
-    magnitude2 = math.sqrt(sum(tf2[word] ** 2 for word in tf2))
+    magnitude1 = math.sqrt(sum(value**2 for value in tf1.values()))
+    magnitude2 = math.sqrt(sum(value**2 for value in tf2.values()))
     if not magnitude1 or not magnitude2:
         return 0.0
     return dot_product / (magnitude1 * magnitude2)
 
-def calculate_hybrid_score(resume_text, job_description, gemini_score):
+
+def _validate_gemini_score(gemini_score: float | int | str | None) -> float | None:
+    """Validate an AI score while preserving a genuine numeric zero."""
+    if gemini_score is None:
+        return None
+    if isinstance(gemini_score, bool):
+        raise ValueError("Gemini score must be a number between 0 and 100, or None.")
+    try:
+        score = float(gemini_score)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Gemini score must be a number between 0 and 100, or None.") from exc
+    if not math.isfinite(score) or not 0 <= score <= 100:
+        raise ValueError("Gemini score must be between 0 and 100 inclusive.")
+    return score
+
+
+def extract_gemini_score(analysis_text: str | None) -> float | None:
+    """Extract a valid score from Gemini's Match Score section.
+
+    Error and unavailable responses intentionally return None. A reported
+    score of 0 is retained as a valid score.
+    """
+    if not isinstance(analysis_text, str) or not analysis_text.strip():
+        return None
+
+    normalized = analysis_text.strip()
+    lower_text = normalized.lower()
+    unavailable_markers = (
+        "ai_evaluation_unavailable",
+        "ai evaluation unavailable",
+        "api key is not configured",
+        "rate limit exceeded",
+        "503 unavailable",
+        "temporarily unavailable",
+        "could not complete the request",
+    )
+    if any(marker in lower_text for marker in unavailable_markers):
+        return None
+
+    heading = re.search(
+        r"(?im)^\s*#{1,6}\s*(?:\d+\s*[.)]\s*)?match\s*score\s*:?\s*$",
+        normalized,
+    )
+    if heading:
+        section_start = heading.end()
+        next_heading = re.search(r"(?m)^\s*#{1,6}\s+", normalized[section_start:])
+        section_end = section_start + next_heading.start() if next_heading else len(normalized)
+        score_section = normalized[section_start:section_end]
+    else:
+        # Also accept a concise, explicitly labelled score-only response.
+        score_section = normalized
+
+    patterns = (
+        r"\bscore\s*:\s*(-?\d+(?:\.\d+)?)\s*/\s*100\b",
+        r"(?<![\d.])(-?\d+(?:\.\d+)?)\s*/\s*100\b",
+        r"\bscore\s*:\s*(-?\d+(?:\.\d+)?)(?![\d.])\s*(?:%\b)?",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, score_section, re.IGNORECASE)
+        if match:
+            score = float(match.group(1))
+            if math.isfinite(score) and 0 <= score <= 100:
+                return score
+            return None
+    return None
+
+
+def calculate_hybrid_score(
+    resume_text: str,
+    job_description: str,
+    gemini_score: float | int | str | None,
+) -> dict[str, Any]:
+    """Calculate the hybrid score without inventing unavailable components.
+
+    The composite score is available only when both a technical-skill
+    denominator and a valid Gemini evaluation are present. Deterministic
+    components remain available independently when Gemini is unavailable.
+    """
     resume_skills = extract_skills(resume_text)
     job_skills = extract_skills(job_description)
+    validated_gemini_score = _validate_gemini_score(gemini_score)
 
-    if len(job_skills) == 0:
-        skill_overlap = 1.0
-    else:
+    skill_overlap: float | None
+    if job_skills:
         skill_overlap = len(resume_skills.intersection(job_skills)) / len(job_skills)
+    else:
+        skill_overlap = None
 
-    sem_similarity = calculate_cosine_similarity(resume_text, job_description)
+    semantic_similarity = calculate_cosine_similarity(resume_text, job_description)
 
-    gemini_scaled = float(gemini_score) / 100.0 if gemini_score else 0.6
+    unavailable_reasons: list[str] = []
+    if validated_gemini_score is None:
+        unavailable_reasons.append("Gemini evaluation is unavailable.")
+    if skill_overlap is None:
+        unavailable_reasons.append("No recognizable technical skills were detected in the job description.")
 
-    final_score = (0.40 * skill_overlap + 0.30 * sem_similarity + 0.30 * gemini_scaled) * 100
+    final_score: float | None = None
+    if skill_overlap is not None and validated_gemini_score is not None:
+        final_score = round(
+            (
+                0.40 * skill_overlap
+                + 0.30 * semantic_similarity
+                + 0.30 * (validated_gemini_score / 100.0)
+            )
+            * 100,
+            1,
+        )
 
     return {
-        "final_score": round(final_score, 1),
-        "skill_overlap_pct": round(skill_overlap * 100, 1),
-        "semantic_similarity_pct": round(sem_similarity * 100, 1),
-        "gemini_score_pct": round(gemini_scaled * 100, 1),
-        "matching_skills": sorted(list(resume_skills.intersection(job_skills))),
-        "missing_skills": sorted(list(job_skills - resume_skills))
+        "final_score": final_score,
+        "score_available": final_score is not None,
+        "score_status": "complete" if final_score is not None else "unavailable",
+        "score_unavailable_reasons": unavailable_reasons,
+        "skill_overlap_pct": round(skill_overlap * 100, 1) if skill_overlap is not None else None,
+        "semantic_similarity_pct": round(semantic_similarity * 100, 1),
+        "gemini_score_pct": round(validated_gemini_score, 1) if validated_gemini_score is not None else None,
+        "matching_skills": sorted(resume_skills.intersection(job_skills)),
+        "missing_skills": sorted(job_skills - resume_skills),
     }
 
-def check_notice_period_compatibility(job_desc, candidate_np):
+
+def check_notice_period_compatibility(job_desc: str | None, candidate_np: str | None) -> bool:
+    """Check whether a candidate's notice period fits the job requirement."""
     if not job_desc:
         return True
 
     desc_lower = job_desc.lower()
-
-    np_map = {
-        "immediate": 0,
-        "15 days": 15,
-        "30 days": 30,
-        "60 days": 60,
-        "90 days": 90
-    }
-    candidate_days = np_map.get(candidate_np.lower(), 90)
+    normalized_candidate_np = (candidate_np or "").strip().lower()
+    np_map = {"immediate": 0, "15 days": 15, "30 days": 30, "60 days": 60, "90 days": 90}
+    candidate_days = np_map.get(normalized_candidate_np, 90)
 
     immediate_kws = ["immediate", "join immediately", "joining immediately", "immediate joiner", "start immediately"]
-    is_immediate_job = any(kw in desc_lower for kw in immediate_kws)
-
+    is_immediate_job = any(keyword in desc_lower for keyword in immediate_kws)
     match_30 = "30 days" in desc_lower or "1 month" in desc_lower
     match_60 = "60 days" in desc_lower or "2 months" in desc_lower
     match_90 = "90 days" in desc_lower or "3 months" in desc_lower
@@ -137,5 +231,4 @@ def check_notice_period_compatibility(job_desc, candidate_np):
         return candidate_days <= 60
     if match_90:
         return candidate_days <= 90
-
     return True

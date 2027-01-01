@@ -27,28 +27,13 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import streamlit as st
-from dotenv import load_dotenv
-
+from src.gemini_client import generate_embeddings
 from src.pdf_reader import extract_text_from_pdf
-
-load_dotenv()
 
 logger = logging.getLogger(__name__)
 
 CHROMA_COLLECTION_NAME = "career_assistant_v2"
 DEFAULT_CHROMA_PATH = "./chroma_db"
-
-
-def _get_api_key() -> str | None:
-    """Read the Gemini key from Streamlit secrets or the environment."""
-    try:
-        secret_value = st.secrets.get("GEMINI_API_KEY")
-    except Exception:
-        # Streamlit raises when no secrets.toml exists. Environment variables
-        # remain a supported configuration path.
-        secret_value = None
-
-    return secret_value or os.getenv("GEMINI_API_KEY")
 
 
 def chunk_text(text: str, chunk_size: int = 1000, chunk_overlap: int = 200) -> list[str]:
@@ -108,44 +93,16 @@ def chunk_text(text: str, chunk_size: int = 1000, chunk_overlap: int = 200) -> l
 
 
 def get_embeddings(texts: str | Sequence[str], is_query: bool = False) -> list[float] | list[list[float]]:
-    """Generate Gemini embeddings using the configured API key.
+    """Generate Gemini retrieval embeddings through the shared SDK client.
 
     A single string returns one vector. A sequence returns one vector per item.
+    The embedding model and output dimensionality are kept consistent for
+    document and query vectors stored in the same Chroma collection.
     """
-    api_key = _get_api_key()
-    if not api_key:
-        raise ValueError("GEMINI_API_KEY is not configured.")
-
     try:
-        import google.generativeai as genai
-    except ImportError as exc:
-        raise RuntimeError("The google-generativeai package is not installed.") from exc
-
-    genai.configure(api_key=api_key)
-    is_single = isinstance(texts, str)
-    contents = [texts] if is_single else list(texts)
-    if not contents:
-        return []
-
-    task_type = "retrieval_query" if is_query else "retrieval_document"
-    last_error: Exception | None = None
-
-    for model_name in ("models/gemini-embedding-001", "models/text-embedding-004"):
-        try:
-            response = genai.embed_content(
-                model=model_name,
-                content=contents,
-                task_type=task_type,
-            )
-            embeddings = response.get("embedding", [])
-            if not embeddings:
-                raise RuntimeError(f"The embedding model {model_name} returned no vectors.")
-            return embeddings[0] if is_single else embeddings
-        except Exception as exc:
-            last_error = exc
-            logger.warning("Embedding request failed for %s: %s", model_name, exc)
-
-    raise RuntimeError(f"Embedding API error: {last_error}") from last_error
+        return generate_embeddings(texts, is_query=is_query)
+    except Exception as exc:
+        raise RuntimeError(f"Embedding API error: {exc}") from exc
 
 
 def cosine_similarity(vector_a: Sequence[float], vector_b: Sequence[float]) -> float:

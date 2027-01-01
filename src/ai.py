@@ -1,21 +1,82 @@
-import os
-import streamlit as st
-import google.generativeai as genai
-from dotenv import load_dotenv
+"""AI-powered job and resume analysis for Careerly AI."""
 
-load_dotenv()
+from __future__ import annotations
 
-# Google Generative AI is configured dynamically in each function
+from src.gemini_client import generate_text, get_gemini_api_key, is_rate_limit_error
 
 
-def analyze_job(job):
-    api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY"))
-    if not api_key:
-        return "⚠️ **AI Configuration Error**: The Gemini API key is not configured. Please set GEMINI_API_KEY in your secrets or environment variables."
-    genai.configure(api_key=api_key)
-    model = genai.GenerativeModel("gemini-3.5-flash")
+_CONFIG_ERROR = (
+    "⚠️ **AI Configuration Error**: The Gemini API key is not configured. "
+    "Please set GEMINI_API_KEY in your Streamlit secrets or environment variables."
+)
+_RATE_LIMIT_ERROR = (
+    "⚠️ **AI Rate Limit Exceeded**: The Gemini API rate limit was reached. "
+    "Please wait before trying again."
+)
+_SERVICE_UNAVAILABLE_ERROR = (
+    "⚠️ **Gemini Temporarily Unavailable**: Google's Gemini service is currently "
+    "experiencing high demand. Please try again shortly."
+)
+
+
+def _friendly_generation_error(exc: Exception) -> str:
+    """Convert common provider failures into concise, safe user messages."""
+    if is_rate_limit_error(exc):
+        return _RATE_LIMIT_ERROR
+
+    message = str(exc).lower()
+    status_code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    if (
+        str(status_code) == "503"
+        or "503" in message
+        or "unavailable" in message
+        or "overloaded" in message
+        or "high demand" in message
+    ):
+        return _SERVICE_UNAVAILABLE_ERROR
+
+    return f"⚠️ **AI Request Error**: The request could not be completed. {exc}"
+
+
+def _generate_or_message(prompt: str, error_prefix: str) -> str:
+    """Run one text-generation request and preserve user-friendly errors."""
     try:
-        prompt = f"""
+        return generate_text(prompt)
+    except Exception as exc:
+        friendly = _friendly_generation_error(exc)
+        if friendly.startswith("⚠️ **AI Request Error**"):
+            return f"⚠️ **{error_prefix}**: {friendly}"
+        return friendly
+
+
+def _resume_match_unavailable(reason: str) -> str:
+    """Return a structured response without fabricating a numeric score."""
+    return f"""## 1. Match Score
+**AI evaluation unavailable:** {reason}
+
+## 2. Matching Skills
+AI-generated skill evaluation is unavailable. See the deterministic skill comparison in the match breakdown.
+
+## 3. Missing Skills
+AI-generated skill evaluation is unavailable. See the deterministic skill comparison in the match breakdown.
+
+## 4. Resume Improvements
+AI-generated resume improvements are unavailable until the Gemini service responds successfully.
+
+## 5. Learning Roadmap
+AI-generated learning roadmap is unavailable until the Gemini service responds successfully.
+
+## 6. Interview Questions
+AI-generated interview questions are unavailable until the Gemini service responds successfully.
+"""
+
+
+def analyze_job(job: dict) -> str:
+    """Generate a concise analysis of a job listing."""
+    if not get_gemini_api_key():
+        return _CONFIG_ERROR
+
+    prompt = f"""
 You are an expert career coach.
 
 Analyze this job.
@@ -48,51 +109,17 @@ Include:
 
 Keep the response concise.
 """
-
-        response = model.generate_content(prompt)
-        return response.text
-    except Exception as e:
-        if "ResourceExhausted" in str(e) or "429" in str(e):
-            return "⚠️ **AI Rate Limit Exceeded**: The Gemini API rate limit was reached. Please wait a minute and try again."
-        return f"⚠️ **AI Analysis Error**: Could not complete analysis due to an error: {e}"
+    return _generate_or_message(prompt, "AI Analysis Error")
 
 
-def analyze_resume_match(resume_text, job):
-    """Analyzes the fit between a candidate's resume and a job description using Gemini.
+def analyze_resume_match(resume_text: str, job: dict) -> str:
+    """Analyze resume/job fit without encoding provider failures as score zero."""
+    if not get_gemini_api_key():
+        return _resume_match_unavailable(
+            "The Gemini API key is not configured. Set GEMINI_API_KEY in secrets or environment variables."
+        )
 
-    Args:
-        resume_text (str): The plain text extracted from the candidate's resume.
-        job (dict): The job listing dictionary containing title, description, company, etc.
-
-    Returns:
-        str: A structured analysis in markdown format.
-    """
-    api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY"))
-    if not api_key:
-        return """
-## 1. Match Score
-Score: 0/100
-Gemini API key is not configured. Please set GEMINI_API_KEY in secrets or environment variables.
-
-## 2. Matching Skills
-- API Key Missing
-
-## 3. Missing Skills
-- API Key Missing
-
-## 4. Resume Improvements
-Gemini API key is not configured. Please set GEMINI_API_KEY in secrets or environment variables.
-
-## 5. Learning Roadmap
-Gemini API key is not configured. Please set GEMINI_API_KEY in secrets or environment variables.
-
-## 6. Interview Questions
-- Gemini API key is not configured. Please set GEMINI_API_KEY in secrets or environment variables.
-"""
-    genai.configure(api_key=api_key)
-    model = genai.GenerativeModel("gemini-3.5-flash")
-    try:
-        prompt = f"""
+    prompt = f"""
 You are an expert ATS (Applicant Tracking System) optimizer and professional career coach.
 
 Analyze the matching compatibility between the candidate's resume and the job description provided below.
@@ -112,7 +139,7 @@ Analyze the matching compatibility between the candidate's resume and the job de
 Provide your analysis in clean, professional Markdown. You MUST structure the response with the following exact heading sections:
 
 ## 1. Match Score
-Provide a match score between 0 and 100 representing how well the candidate's resume fits the job requirements. Return ONLY the number format, e.g., "Score: 85/100" followed by a 1-2 sentence explanation of the score.
+Provide a match score between 0 and 100 representing how well the candidate's resume fits the job requirements. Return ONLY the number format, e.g., "Score: 85/100" followed by a 1-2 sentence explanation of the score. Never invent a score if the information is insufficient.
 
 ## 2. Matching Skills
 List the key skills, technologies, and qualifications required by the job that are clearly present in the candidate's resume. Use bullet points.
@@ -130,63 +157,21 @@ Create a brief, sequential learning roadmap (with specific technologies or conce
 Provide 3-5 tailored technical or situational interview questions that the candidate is likely to face for this specific role, along with brief tips on how they should structure their answers.
 """
 
-        response = model.generate_content(prompt)
-        return response.text
-    except Exception as e:
-        if "ResourceExhausted" in str(e) or "429" in str(e):
-            return """
-## 1. Match Score
-Score: 0/100
-AI Rate Limit Exceeded. The Gemini API free tier rate limit was reached. Please wait a minute and try again.
-
-## 2. Matching Skills
-- Rate Limit Exceeded (429)
-
-## 3. Missing Skills
-- Rate Limit Exceeded (429)
-
-## 4. Resume Improvements
-AI Rate Limit Exceeded. Please try again in a minute.
-
-## 5. Learning Roadmap
-AI Rate Limit Exceeded. Please try again in a minute.
-
-## 6. Interview Questions
-- AI Rate Limit Exceeded. Please try again in a minute.
-"""
-        return f"""
-## 1. Match Score
-Score: 0/100
-An error occurred: {e}
-
-## 2. Matching Skills
-- Error occurred
-
-## 3. Missing Skills
-- Error occurred
-
-## 4. Resume Improvements
-An error occurred: {e}
-
-## 5. Learning Roadmap
-An error occurred: {e}
-
-## 6. Interview Questions
-- An error occurred: {e}
-"""
-
-
-def analyze_resume_general(resume_text):
-    """Generates a comprehensive analysis of the candidate's resume, including:
-       Summary, Key Skills, Strengths, Weak/Missing Areas, and Suggestions.
-    """
-    api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY"))
-    if not api_key:
-        return "⚠️ **AI Configuration Error**: The Gemini API key is not configured. Please set GEMINI_API_KEY in secrets or environment variables."
-    genai.configure(api_key=api_key)
-    model = genai.GenerativeModel("gemini-3.5-flash")
     try:
-        prompt = f"""
+        response = generate_text(prompt)
+        if not response or not response.strip():
+            return _resume_match_unavailable("Gemini returned an empty response.")
+        return response
+    except Exception as exc:
+        return _resume_match_unavailable(_friendly_generation_error(exc))
+
+
+def analyze_resume_general(resume_text: str) -> str:
+    """Generate a comprehensive review of a candidate's resume."""
+    if not get_gemini_api_key():
+        return _CONFIG_ERROR
+
+    prompt = f"""
 You are a senior professional recruiter and executive career coach.
 Analyze the candidate's resume text below and provide a structured, detailed evaluation.
 
@@ -212,26 +197,20 @@ List areas where the resume is weak (e.g. missing metrics, vague bullet points, 
 ## 5. Actionable Suggestions
 Provide specific, drop-in phrasing or content suggestions to improve the resume's impact and ATS compatibility.
 """
-        response = model.generate_content(prompt)
-        return response.text
-    except Exception as e:
-        if "ResourceExhausted" in str(e) or "429" in str(e):
-            return "⚠️ **AI Rate Limit Exceeded**: Gemini rate limit was reached. Please wait a minute and try again."
-        return f"⚠️ **AI Resume Analysis Error**: Could not complete analysis: {e}"
+    return _generate_or_message(prompt, "AI Resume Analysis Error")
 
 
-def generate_tailored_resume(resume_text, job_title, employer_name, job_description):
-    """
-    Generates a tailored resume matching the target job description.
-    Adheres strictly to the AI Safety Rules (no fabrication of experience, companies, projects, or credentials).
-    """
-    api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY"))
-    if not api_key:
-        return "⚠️ **AI Configuration Error**: The Gemini API key is not configured. Please set GEMINI_API_KEY in your secrets or environment variables."
-    genai.configure(api_key=api_key)
-    model = genai.GenerativeModel("gemini-3.5-flash")
-    try:
-        prompt = f"""
+def generate_tailored_resume(
+    resume_text: str,
+    job_title: str,
+    employer_name: str,
+    job_description: str,
+) -> str:
+    """Tailor a resume without inventing experience, credentials, or metrics."""
+    if not get_gemini_api_key():
+        return _CONFIG_ERROR
+
+    prompt = f"""
 You are an expert ATS optimization assistant. Your task is to customize a candidate's resume for a specific target job.
 
 TARGET JOB DETAILS:
@@ -254,9 +233,4 @@ Output the tailored resume in a professional, clean Markdown format ready for ex
 Include sections such as Contact Details (if present), Professional Summary, Technical Skills (prioritizing skills matching the job), Professional Experience, Projects, and Education.
 Do not add any meta-commentary, notes, or chat responses. Start directly with the markdown resume content.
 """
-        response = model.generate_content(prompt)
-        return response.text
-    except Exception as e:
-        if "ResourceExhausted" in str(e) or "429" in str(e):
-            return "⚠️ **AI Rate Limit Exceeded**: The Gemini API rate limit was reached. Please wait a minute and try again."
-        return f"⚠️ **AI Generation Error**: Could not tailor the resume due to an error: {e}"
+    return _generate_or_message(prompt, "AI Generation Error")

@@ -1,15 +1,16 @@
-import os
-import streamlit as st
-import google.generativeai as genai
-from dotenv import load_dotenv
+"""Company research helpers for Careerly AI."""
 
-load_dotenv()
+from __future__ import annotations
 
-def get_company_facts_from_jobs(company_name, jobs_list):
-    """
-    Scans the current job search results for any listings matching the company name
-    and extracts factual data.
-    """
+from src.gemini_client import (
+    generate_text,
+    get_gemini_api_key,
+    is_rate_limit_error,
+)
+
+
+def get_company_facts_from_jobs(company_name: str, jobs_list: list[dict]) -> dict:
+    """Extract factual company details from matching job-search results."""
     factual_info = {
         "found": False,
         "employer_name": company_name,
@@ -19,49 +20,44 @@ def get_company_facts_from_jobs(company_name, jobs_list):
         "job_types": set(),
     }
 
+    normalized_company_name = (company_name or "").casefold()
     for job in jobs_list:
         employer = job.get("employer_name") or ""
-        if company_name.lower() in employer.lower():
+        if normalized_company_name and normalized_company_name in employer.casefold():
             factual_info["found"] = True
-            factual_info["employer_name"] = employer # use official name from API
+            factual_info["employer_name"] = employer
 
             city = job.get("job_city")
             state = job.get("job_state")
             country = job.get("job_country")
-            loc_parts = [p for p in [city, state, country] if p]
-            if loc_parts:
-                factual_info["locations"].add(", ".join(loc_parts))
+            location_parts = [part for part in (city, state, country) if part]
+            if location_parts:
+                factual_info["locations"].add(", ".join(location_parts))
 
             title = job.get("job_title")
             if title:
                 factual_info["job_titles"].add(title)
 
-            web = job.get("employer_website")
-            if web:
-                factual_info["employer_website"] = web
+            website = job.get("employer_website")
+            if website:
+                factual_info["employer_website"] = website
 
-            emp_type = job.get("job_employment_type")
-            if emp_type:
-                factual_info["job_types"].add(emp_type)
+            employment_type = job.get("job_employment_type")
+            if employment_type:
+                factual_info["job_types"].add(employment_type)
 
-    factual_info["locations"] = list(factual_info["locations"])
-    factual_info["job_titles"] = list(factual_info["job_titles"])
-    factual_info["job_types"] = list(factual_info["job_types"])
+    factual_info["locations"] = sorted(factual_info["locations"])
+    factual_info["job_titles"] = sorted(factual_info["job_titles"])
+    factual_info["job_types"] = sorted(factual_info["job_types"])
     return factual_info
 
-def generate_company_insights(company_name):
-    """
-    Uses Gemini to generate structured insights and overview for a company.
-    """
-    api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY"))
-    if not api_key:
+
+def generate_company_insights(company_name: str) -> str:
+    """Generate an AI-assisted company overview and career insights."""
+    if not get_gemini_api_key():
         return "⚠️ Gemini API key not configured. Cannot fetch AI insights."
 
-    try:
-        genai.configure(api_key=api_key)
-        model = genai.GenerativeModel("gemini-3.5-flash")
-
-        prompt = f"""
+    prompt = f"""
 You are a corporate research analyst and professional career advisor.
 Provide a detailed company research overview for: "{company_name}".
 
@@ -86,9 +82,10 @@ Specific, actionable advice on what to expect in their interview process and how
 
 Please make sure the response is concise and professional.
 """
-        response = model.generate_content(prompt)
-        return response.text
-    except Exception as e:
-        if "ResourceExhausted" in str(e) or "429" in str(e):
+
+    try:
+        return generate_text(prompt)
+    except Exception as exc:
+        if is_rate_limit_error(exc):
             return "⚠️ **AI Rate Limit Exceeded**: Gemini rate limit was reached. Please wait a minute and try again."
-        return f"⚠️ **AI Insight Error**: Could not generate insights: {e}"
+        return f"⚠️ **AI Insight Error**: Could not generate insights: {exc}"
