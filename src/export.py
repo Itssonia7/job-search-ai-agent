@@ -233,13 +233,27 @@ def generate_pdf_report(jobs: list[dict[str, Any]] | None) -> bytes | None:
                 row_pdf.multi_cell(0, 6, details, new_x="LMARGIN", new_y="NEXT")
 
                 if apply_link and apply_link != "N/A":
-                    row_pdf.set_text_color(0, 0, 180)
+                    # Keep the label on its own left-aligned line. Combining
+                    # the label and a long clickable URL in one justified
+                    # multi_cell can stretch the words to opposite margins.
                     row_pdf.set_font(family, size=8)
+                    row_pdf.set_text_color(0, 0, 0)
                     row_pdf.multi_cell(
                         0,
                         5,
-                        f"Apply link: {display_link}",
+                        "Apply link:",
+                        align="L",
+                        new_x="LMARGIN",
+                        new_y="NEXT",
+                    )
+
+                    row_pdf.set_text_color(0, 0, 180)
+                    row_pdf.multi_cell(
+                        0,
+                        5,
+                        display_link,
                         link=apply_link,
+                        align="L",
                         new_x="LMARGIN",
                         new_y="NEXT",
                     )
